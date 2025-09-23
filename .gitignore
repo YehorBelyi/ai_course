@@ -17,3 +17,5 @@ media/
 .env
 .env.stripe
 .env.postgresql
+data/
+.ipynb_checkpoints/
