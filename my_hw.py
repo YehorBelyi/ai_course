@@ -1,4 +1,7 @@
 import string
+from timeit import default_timer as timer
+from datetime import timedelta
+
 
 import torch
 import torch.nn as nn
@@ -205,7 +208,10 @@ def main():
 
     perceptron = Perceptron(input_size, hidden_size, output_size).to(device)
 
-    perceptron = train_model(perceptron, train_loader, val_loader, device, epochs=10, lr=3)
+    start_time = timer()
+    perceptron = train_model(perceptron, train_loader, val_loader, device, epochs=20, lr=0.1)
+    end_time = timer()
+    print(f"Час, витрачений на навчання: {timedelta(seconds=end_time - start_time)}")
 
     # Оцінка моделі на тестовому наборі
     evaluate_model(perceptron, test_loader, device)
