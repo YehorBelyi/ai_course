@@ -18,3 +18,4 @@ media/
 .env.stripe
 .env.postgresql
 data/
+*.pth
