@@ -1,195 +1,88 @@
-import time
+import torch
+from diffusers import StableDiffusionPipeline
 import os
-import requests
-import speech_recognition as sr # розпізнавання голосу
-from charset_normalizer import detect
-from gtts import gTTS # озвучка
-import tempfile
-import platform
-import subprocess
-from datetime import datetime
-import random
-import json
-from langdetect import detect
-import dotenv
+import time
 
-dotenv.load_dotenv()
+MODEL_CACHE_DIR = "./models/stable-diffusion"
+MODEL_ID = "runwayml/stable-diffusion-v1-5"
 
-FILE_NAME = "jarvis_log.json"
 
-def get_current_time():
-    return f"Зараз {datetime.now().strftime('%H:%M')}"
+def download_model():
+    print("=" * 60)
+    print("Downloading model...")
 
-def get_current_date():
-    return f"Сьогодні {datetime.now().strftime('%d.%m.%Y')}"
-
-def get_daily_advice():
-    advices = ["Відпочинь!", "Відклади усі проблеми на другий план та розслабся", "Треба гарненько поїсти :)", "Вийди на свіже повітря"]
-    return random.choice(advices)
-
-# --- Конфігурація
-GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-if not GROQ_API_KEY:
-    raise RuntimeError('GROQ_API_KEY is not set')
-
-MODEL = "llama-3.3-70b-versatile"
-GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
-
-def detect_language(text):
-     try:
-         lang = detect(text)
-         return "uk" if lang == "uk" else "en"
-     except:
-         return "uk"
-
-def play_audio(path):
-    system = platform.system()
-    try:
-        if system == "Darwin":
-            subprocess.run(['afplay', path])
-        elif system == "Windows":
-            os.startfile(path)
-        else:
-            subprocess.run(["mpg123", path])
-
-    except Exception as e:
-        print(f"Error playing audio: {e}")
-
-def listen_ukrainian(timeout = 5, phrase_time_limit = 20):
-    r = sr.Recognizer() # розпізнавач мови
-
-    # підключення мікрофону
-    with sr.Microphone() as source:
-        print("Говори щось українською!")
-
-        r.adjust_for_ambient_noise(source, duration=0.8)
-        try:
-            audio = r.listen(source, timeout = timeout, phrase_time_limit = phrase_time_limit)
-        except sr.WaitTimeoutError as e:
-            print("Нічого не почув!")
+    os.makedirs(MODEL_CACHE_DIR, exist_ok=True)
 
     try:
-        text = r.recognize_google(audio, language = "uk-UA")
-        print(f"Ти сказав: {text}")
-        return text
+        # Download without loading to GPU immediately
+        pipe = StableDiffusionPipeline.from_pretrained(
+            MODEL_ID,
+            cache_dir=MODEL_CACHE_DIR,
+            torch_dtype=torch.float16,
+            safety_checker=None,
+            use_safetensors=True,
+            low_cpu_mem_usage=True,
+            variant="fp16",
+        )
+
+        # Save the pipeline to the cache directory
+        save_path = os.path.join(MODEL_CACHE_DIR, "saved_model")
+        pipe.save_pretrained(save_path)
+
+        print("Model downloaded successfully!")
+        print(f"Saved to {save_path}")
+        return True
     except Exception as e:
-        print(f"Не вдалося розпізнати! Ймовірна помилка: {e}")
-    return None
+        print(f"Error downloading model: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
 
-def ask_groq(prompt = "Тест", system="Ти - розумний і доброзвичливий у спілкуванні український асистент. Відповідай коротко і просто."):
-    headers = {
-        'Authorization': f"Bearer {GROQ_API_KEY}",
-        "Content-Type": "application/json"
-    }
+def load_model():
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"Loading model to {device}...")
 
-    payload = {
-        "model": MODEL,
-        "messages": [
-            {
-                "role": "system",
-                "content": system
-            }
-        ] + prompt,
-        "temperature": 0.7, # варіативність
-        "max_tokens": 500,
-        "stream": False
-    }
+    if os.path.exists(MODEL_CACHE_DIR):
+        print("Loading model from cache...")
+        local = True
+    else:
+        print("Model not found in cache")
+        local = False
 
-    try:
-        response = requests.post(GROQ_URL, headers=headers, json=payload)
-        if response.status_code != 200:
-            print(f"Сталася помилка: {response.status_code} {response.text}")
-            return "Вибач, сталася помилка!"
-        data = response.json()
-        return data["choices"][0]["message"]["content"]
-    except Exception as e:
-        print(f"Помилка при запиті: {e}")
-        return "Вибач, сталася помилка!"
+    pipe = StableDiffusionPipeline.from_pretrained(
+        MODEL_ID,
+        cache_dir=MODEL_CACHE_DIR if local else None,
+        torch_dtype=torch.float16 if device == "cuda" else torch.float32,
+        safety_checker=None,
+        local_files_only=local,
+        use_safetensors=True,
+        low_cpu_mem_usage=True,
+        variant="fp16"
+    )
+    pipe = pipe.to(device)
 
-def speak(text, lang="uk", slow=False):
-    if not text:
-        return
+    if device == "cuda":
+        pipe.enable_attention_slicing()
 
-    try:
-        tts = gTTS(text=text, lang=lang, slow=slow)
-        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as fp:
-            path = fp.name
+    return pipe
 
-        tts.save(path)
-        play_audio(path)
+def generate_image(pipe, prompt, out_paths="gen_images/gen_img_1.png", steps=20, guidance=15):
+    print("Generation....")
 
-        os.remove(path)
-    except Exception as e:
-        print(f"Не вдалося озвучити: {e}")
-
-def log_conversation(user_text, assistant_text):
-    with open(FILE_NAME, "a", encoding="utf-8") as f:
-        entry = {
-        "timestamp": datetime.now().isoformat(),
-        "user": user_text,
-        "assistant": assistant_text
-        }
-        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-
-
-def get_conversation_history():
-    with open(FILE_NAME, "r", encoding="utf-8") as f:
-        lines = f.readlines()
-
-        if not lines:
-            return "Історія розмов ще порожня."
-
-        formatted_history = ["Ось останні записи з нашої розмови:"]
-
-        for line in lines[-3:]:
-            try:
-                entry = json.loads(line)
-                formatted_history.append(f"Ви запитали: {entry['user']}. Я відповів: {entry['assistant']}")
-            except json.JSONDecodeError:
-                continue
-
-        return "\n".join(formatted_history)
+    image = pipe(prompt, num_inference_steps=steps, guidance_scale=guidance).images[0]
+    image.save(out_paths)
+    print("Image generated successfully!")
+    return image
 
 def main():
+    prompt = input("Enter prompt: ")
+    try:
+        pipe = load_model()
+        generate_image(pipe, prompt, steps=20, out_paths=f"gen_images/gen_img_{time.time()}.png")
+    except Exception as e:
+        print(f"Error loading model: {e}")
 
-    conversation_history = []
-    print("Привіт! Мене звати Джарвіс! Питай!")
-    while True:
-        query = listen_ukrainian()
-        if not query:
-            continue
-        print("Думаю...")
-
-        if query.lower().strip() in ['вийти', "дякую", "завершити"]:
-            print("бувай")
-            speak("бувай")
-            break
-
-        COMMANDS = {
-            "яка година": get_current_time(),
-            "яка дата": get_current_date(),
-            "анекдот": "Знайшов єврей гаманець, а там не вистачає",
-            "порада дня": get_daily_advice(),
-            "покажи історію": get_conversation_history(),
-        }
-
-        if query.lower() in COMMANDS:
-            answer = COMMANDS[query.lower()]
-            print(f"Відповідь: {answer}")
-            speak(answer)
-            time.sleep(5)
-            continue
-
-
-        conversation_history.append({"role": "user", "content": query})
-        answer = ask_groq(conversation_history[-10:])
-        conversation_history.append({"role": "assistant", "content": answer})
-
-        print(f"Відповідь: {answer}")
-        speak(answer)
-        time.sleep(5)
-
-        log_conversation(query, answer)
 
 if __name__ == "__main__":
+    # download_model()
     main()
